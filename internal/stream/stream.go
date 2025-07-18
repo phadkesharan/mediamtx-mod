@@ -24,6 +24,15 @@ type Reader interface {
 // ReadFunc is the callback passed to AddReader().
 type ReadFunc func(unit.Unit) error
 
+// New creates a new Stream.
+func New() *Stream {
+	return &Stream{
+		WriteQueueSize:     512,
+		RTPMaxPayloadSize:  1472,
+		GenerateRTPPackets: true,
+	}
+}
+
 // Stream is a media stream.
 // It stores tracks, readers and allows to write data to readers, converting it when needed.
 type Stream struct {
@@ -43,6 +52,7 @@ type Stream struct {
 	processingErrors *counterdumper.CounterDumper
 
 	readerRunning chan struct{}
+	onClose       func()
 }
 
 // Initialize initializes a Stream.
@@ -84,6 +94,11 @@ func (s *Stream) Initialize() error {
 	return nil
 }
 
+// OnClose sets a callback that is called when the stream is closed.
+func (s *Stream) OnClose(cb func()) {
+	s.onClose = cb
+}
+
 // Close closes all resources of the stream.
 func (s *Stream) Close() {
 	s.processingErrors.Stop()
@@ -93,6 +108,10 @@ func (s *Stream) Close() {
 	}
 	if s.rtspsStream != nil {
 		s.rtspsStream.Close()
+	}
+
+	if s.onClose != nil {
+		s.onClose()
 	}
 }
 

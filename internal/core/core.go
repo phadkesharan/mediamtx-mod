@@ -31,6 +31,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/servers/rtmp"
 	"github.com/bluenviron/mediamtx/internal/servers/rtsp"
 	"github.com/bluenviron/mediamtx/internal/servers/srt"
+	"github.com/bluenviron/mediamtx/internal/servers/tcp"
 	"github.com/bluenviron/mediamtx/internal/servers/webrtc"
 )
 
@@ -595,6 +596,28 @@ func (p *Core) createResources(initial bool) error {
 			return err
 		}
 		p.srtServer = i
+	}
+
+	{
+		i := &tcp.Server{
+			Address:             "127.0.0.1:9876",
+			ReadTimeout:         p.conf.ReadTimeout,
+			WriteTimeout:        p.conf.WriteTimeout,
+			IsTLS:               false,
+			ServerCert:          "",
+			ServerKey:           "",
+			RunOnConnect:        "",
+			RunOnConnectRestart: false,
+			RunOnDisconnect:     "",
+			ExternalCmdPool:     p.externalCmdPool,
+			Metrics:             nil,
+			PathManager:         p.pathManager,
+			Parent:              p,
+		}
+		i.Initialize()
+		if err != nil {
+			return err
+		}
 	}
 
 	if p.conf.API &&
