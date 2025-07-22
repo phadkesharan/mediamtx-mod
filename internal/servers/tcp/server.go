@@ -138,7 +138,7 @@ func (s *Server) Initialize() error {
 	s.chAPIConnsGet = make(chan serverAPIConnsGetReq)
 	s.chAPIConnsKick = make(chan serverAPIConnsKickReq)
 
-	s.Parent.Log(logger.Info, "listener opened on %s", ":9876")
+	s.Log(logger.Info, "listener opened on "+s.ln.Addr().String())
 
 	l := &listener{
 		ln:     s.ln,
@@ -163,13 +163,13 @@ func (s *Server) Initialize() error {
 
 // Log implements logger.Writer.
 func (s *Server) Log(level logger.Level, format string, args ...interface{}) {
-	// label := func() string {
-	// 	if s.IsTLS {
-	// 		return "TCPS"
-	// 	}
-	// 	return "TCP"
-	// }()
-	// s.Parent.Log(level, "[%s] "+format, append([]interface{}{label}, args...)...)
+	label := func() string {
+		if s.IsTLS {
+			return "TCPS"
+		}
+		return "TCP"
+	}()
+	s.Parent.Log(level, "[%s] "+format, append([]interface{}{label}, args...)...)
 }
 
 // Close closes the server.

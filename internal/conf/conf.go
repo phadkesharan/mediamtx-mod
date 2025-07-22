@@ -298,6 +298,10 @@ type Conf struct {
 	SRT        bool   `json:"srt"`
 	SRTAddress string `json:"srtAddress"`
 
+	// TCP Server
+	TCP        bool   `json:"tcp"`
+	TCPAddress string `json:"tcpAddress"`
+
 	// Record (deprecated)
 	Record                *bool         `json:"record,omitempty"`                // deprecated
 	RecordPath            *string       `json:"recordPath,omitempty"`            // deprecated
@@ -426,6 +430,10 @@ func (conf *Conf) setDefaults() {
 	// SRT server
 	conf.SRT = true
 	conf.SRTAddress = ":8890"
+
+	// TCP Server
+	conf.TCP = true
+	conf.TCPAddress = ":9876"
 
 	conf.PathDefaults.setDefaults()
 }

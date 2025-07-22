@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -263,7 +264,7 @@ func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) erro
 
 		// If we're in the initial state and have parameters, start publishing
 		if c.state == connStateInitial {
-			err := c.startPublishing()
+			err := c.startPublishing(header.CameraSeqNo)
 			if err != nil {
 				return fmt.Errorf("error starting publishing: %w", err)
 			}
@@ -274,10 +275,10 @@ func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) erro
 }
 
 // startPublishing starts publishing the stream to the path manager
-func (c *conn) startPublishing() error {
+func (c *conn) startPublishing(streamIdentifier uint16) error {
 	// Generate a default path name based on the connection ID if not set
 	if c.pathName == "" {
-		c.pathName = "tcp_" + c.uuid.String()
+		c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
 	}
 
 	c.parent.Log(logger.Info, "starting publishing to path '%s'", c.pathName)
@@ -289,9 +290,8 @@ func (c *conn) startPublishing() error {
 			Name:    c.pathName,
 			Query:   c.query,
 			Publish: true,
-			IP:      net.IPv4(127, 0, 0, 1), // Use loopback IP for demonstration
-			// IP:      c.ip(),
-			ID: &c.uuid,
+			IP:      c.ip(),
+			ID:      &c.uuid,
 		},
 	})
 	if err != nil {

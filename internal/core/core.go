@@ -598,9 +598,9 @@ func (p *Core) createResources(initial bool) error {
 		p.srtServer = i
 	}
 
-	{
+	if p.conf.TCP && p.conf.TCPAddress != "" {
 		i := &tcp.Server{
-			Address:             "127.0.0.1:9876",
+			Address:             p.conf.TCPAddress,
 			ReadTimeout:         p.conf.ReadTimeout,
 			WriteTimeout:        p.conf.WriteTimeout,
 			IsTLS:               false,
