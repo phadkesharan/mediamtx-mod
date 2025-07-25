@@ -12,13 +12,13 @@ const (
 	FrameHeaderSize = 40
 
 	// Default magic code for TCP Media Protocol
-	DefaultMagicCode uint32 = 0x99999999
+	DefaultMagicCode uint32 = 511
 )
 
 // Codec types
 const (
-	CodecTypeH264 uint8 = 0x01
-	CodecTypeH265 uint8 = 0x02
+	CodecTypeH264 uint8 = 0x02
+	CodecTypeH265 uint8 = 0x05
 )
 
 // Frame types
@@ -85,26 +85,29 @@ func ParseFrameHeader(r io.Reader) (*FrameHeader, error) {
 	header.MediaFrmLen = binary.LittleEndian.Uint32(buf[6:10])
 	header.TimeStampSec = binary.LittleEndian.Uint32(buf[10:14])
 	header.TimeStampMsec = binary.LittleEndian.Uint16(buf[14:16])
-	header.StreamType = buf[16]
-	header.CodecType = buf[17]
-	header.FPS = buf[18]
-	header.FrmType = buf[19]
-	header.VidResolution = buf[20]
-	header.VidFormat = buf[21]
-	header.ScanType = buf[22]
-	header.PlayBackStatus = buf[23]
-	header.VidLoss = buf[24]
-	header.AudSampleFrq = binary.LittleEndian.Uint16(buf[25:27])
-	header.PlaybackSynNum = buf[27]
+	header.StreamType = buf[17]
+	header.CodecType = buf[18]
+	header.FPS = buf[19]
+	header.FrmType = buf[20]
+	header.VidResolution = buf[21]
+	header.VidFormat = buf[22]
+	header.ScanType = buf[23]
+	header.PlayBackStatus = buf[24]
+	header.VidLoss = buf[25]
+	header.AudSampleFrq = binary.LittleEndian.Uint16(buf[26:28])
+	header.PlaybackSynNum = buf[28]
 
 	// Copy reserved bytes
-	copy(header.ReserveByte[:], buf[28:33])
+	copy(header.ReserveByte[:], buf[29:34])
 
 	header.PreReserveMediaLen = binary.LittleEndian.Uint32(buf[33:37])
 	header.CameraSeqNo = binary.LittleEndian.Uint16(buf[37:39])
 
 	// Last byte is unused in the 40-byte header
 	header.FrameHeaderSize = buf[39]
+
+	// Remove Header size from MediaFrmLen
+	header.MediaFrmLen = header.MediaFrmLen - 40
 
 	return header, nil
 }

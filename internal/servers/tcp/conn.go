@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/hooks"
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/protocols/tcp"
+	ci "github.com/bluenviron/mediamtx/internal/protocols/tcp/ci"
 	"github.com/bluenviron/mediamtx/internal/stream"
 )
 
@@ -127,54 +127,197 @@ func (c *conn) runInner() error {
 }
 
 func (c *conn) runReader() error {
-	// Set read and write deadlines
-	c.nconn.SetReadDeadline(time.Now().Add(time.Duration(c.readTimeout)))
-	c.nconn.SetWriteDeadline(time.Now().Add(time.Duration(c.writeTimeout)))
+	buf := make([]byte, 1024)
 
-	// Main frame reading loop
-	for {
-		// Reset read deadline for each frame
-		c.nconn.SetReadDeadline(time.Now().Add(time.Duration(c.readTimeout)))
+	// Determine connection type by reading first message
+	n, err := c.nconn.Read(buf)
+	if err != nil {
+		return fmt.Errorf("error reading first message: %w", err)
+	}
+	if n < 2 {
+		return fmt.Errorf("received too short first message")
+	}
 
-		// Read frame header
-		header, err := c.readFrameHeader()
-		if err != nil {
-			return fmt.Errorf("error reading frame header: %w", err)
+	msg := buf[:n]
+	if msg[0] != ci.SOM {
+		return fmt.Errorf("message does not start with SOM")
+	}
+
+	// Find command code (between SOM and first FSP)
+	fspIdx := -1
+	for i := 1; i < len(msg); i++ {
+		if msg[i] == ci.FSP {
+			fspIdx = i
+			break
 		}
+	}
+	if fspIdx == -1 {
+		return fmt.Errorf("no FSP found in message")
+	}
 
-		// Read media frame
-		frameData, err := c.readMediaFrame(header)
-		if err != nil {
-			return fmt.Errorf("error reading media frame: %w", err)
-		}
+	cmd := string(msg[1:fspIdx])
 
-		// Process the frame (will be implemented in the next task)
-		err = c.processFrame(header, frameData)
-		if err != nil {
-			c.parent.Log(logger.Warn, "error processing frame: %v", err)
-			// Continue reading frames even if processing fails
-		}
-
-		// Update bytes received counter
-		c.mutex.Lock()
-		c.bytesReceived += uint64(tcp.FrameHeaderSize + header.MediaFrmLen)
-		c.mutex.Unlock()
+	// Route to appropriate handler based on first command
+	switch cmd {
+	case "REG_LOG":
+		// This is a control connection - handle login and polling
+		return c.runControlLoop(buf, n)
+	case "ACK_DID":
+		// This is a media connection - handle media data
+		return c.runMediaLoop(buf, n)
+	default:
+		return fmt.Errorf("unexpected first command: %s", cmd)
 	}
 }
 
-// readFrameHeader reads and validates a frame header from the connection
-func (c *conn) readFrameHeader() (*tcp.FrameHeader, error) {
-	header, err := tcp.ParseFrameHeader(c.nconn)
+// runControlLoop handles control messages (REG_LOG, REQ_POLL)
+func (c *conn) runControlLoop(buf []byte, firstMsgLen int) error {
+	c.parent.Log(logger.Info, "starting control connection loop")
+
+	// Process the first message (REG_LOG)
+	err := c.processControlMessage(buf[:firstMsgLen])
+	if err != nil {
+		return fmt.Errorf("error processing first control message: %w", err)
+	}
+
+	// Continue processing control messages
+	for {
+		n, err := c.nconn.Read(buf)
+		if err != nil {
+			return fmt.Errorf("error reading control message: %w", err)
+		}
+		if n < 2 {
+			c.parent.Log(logger.Warn, "received too short control message")
+			continue
+		}
+
+		err = c.processControlMessage(buf[:n])
+		if err != nil {
+			c.parent.Log(logger.Warn, "error processing control message: %v", err)
+			continue
+		}
+	}
+}
+
+// runMediaLoop handles media connection (ACK_DID, START_LIVE_STREAM, media data)
+func (c *conn) runMediaLoop(buf []byte, firstMsgLen int) error {
+	c.parent.Log(logger.Info, "starting media connection loop")
+
+	// Process the first message (ACK_DID)
+	portAck, err := ci.ParsePortOpenAck(buf[:firstMsgLen])
+	if err != nil {
+		return fmt.Errorf("failed to parse PortOpenAck: %w", err)
+	}
+	c.parent.Log(logger.Info, "received PortOpenAck: %+v", portAck)
+
+	// Send START_LIVE_STREAM command
+	startCmd := ci.BuildStartLiveStreamCommand("0")
+	_, err = c.nconn.Write(startCmd)
+	if err != nil {
+		return fmt.Errorf("failed to send Start Live Stream command: %w", err)
+	}
+	c.parent.Log(logger.Info, "sent Start Live Stream command")
+
+	// Read START_LIVE_STREAM response
+	n, err := c.nconn.Read(buf)
+	if err != nil {
+		return fmt.Errorf("error reading Start Live Stream response: %w", err)
+	}
+
+	startLiveStreamResponse, err := ci.ParseStartLiveStreamResponse(buf[:n])
+	if err != nil {
+		return fmt.Errorf("failed to parse Start Live Stream response: %w", err)
+	}
+	c.parent.Log(logger.Info, "received Start Live Stream response Status: %+v", startLiveStreamResponse.Status)
+
+	// Now handle media data frames
+	c.parent.Log(logger.Info, "starting media data processing")
+
+	return c.runMediaDataLoop(c.nconn)
+}
+
+// processControlMessage processes individual control messages
+func (c *conn) processControlMessage(msg []byte) error {
+	if msg[0] != ci.SOM {
+		return fmt.Errorf("message does not start with SOM")
+	}
+
+	// Find command code
+	fspIdx := -1
+	for i := 1; i < len(msg); i++ {
+		if msg[i] == ci.FSP {
+			fspIdx = i
+			break
+		}
+	}
+	if fspIdx == -1 {
+		return fmt.Errorf("no FSP found in message")
+	}
+
+	cmd := string(msg[1:fspIdx])
+	switch cmd {
+	case "REG_LOG":
+		loginReq, err := ci.ParseLoginRequest(msg)
+		if err != nil {
+			return fmt.Errorf("failed to parse LoginRequest: %w", err)
+		}
+		c.parent.Log(logger.Debug, "received LoginRequest: %+v", loginReq)
+
+		loginResp := &ci.LoginResponse{
+			LoginStatus:  "0",  // success
+			DID:          "1",  // device ID
+			PollDuration: "30", // seconds
+			PollInterval: "5",  // seconds
+		}
+		respBytes := ci.BuildLoginResponse(loginResp)
+		_, err = c.nconn.Write(respBytes)
+		if err != nil {
+			return fmt.Errorf("error sending login response: %w", err)
+		}
+		c.parent.Log(logger.Info, "sent LoginResponse")
+
+	case "REQ_POLL":
+		pollReq, err := ci.ParseLongPollRequest(msg)
+		if err != nil {
+			return fmt.Errorf("failed to parse LongPollRequest: %w", err)
+		}
+		c.parent.Log(logger.Debug, "received LongPollRequest: %+v", pollReq)
+
+		// Send Status: "1" only for the first REQ_POLL, then send Status: "0" for subsequent polls
+		var status string
+		if c.state == connStateInitial {
+			status = "1"
+			c.mutex.Lock()
+			c.state = connStatePublishing // Mark that we've sent status: "1"
+			c.mutex.Unlock()
+		} else {
+			status = "0"
+		}
+		pollResp := &ci.LongPollResponse{Status: status}
+		resp := ci.BuildLongPollResponse(pollResp)
+		_, err = c.nconn.Write(resp)
+		if err != nil {
+			return fmt.Errorf("error sending poll response: %w", err)
+		}
+		c.parent.Log(logger.Debug, "sent LongPollResponse")
+
+	default:
+		return fmt.Errorf("unknown control command: %s", cmd)
+	}
+
+	return nil
+}
+
+// readFrameHeader reads and validates a frame header from the given connection
+func (c *conn) readFrameHeader(conn net.Conn) (*tcp.FrameHeader, error) {
+	header, err := tcp.ParseFrameHeader(conn)
 	if err != nil {
 		return nil, err
 	}
-
-	// Validate the frame header
 	err = c.validateFrameHeader(header)
 	if err != nil {
 		return nil, err
 	}
-
 	return header, nil
 }
 
@@ -192,15 +335,37 @@ func (c *conn) validateFrameHeader(header *tcp.FrameHeader) error {
 	return nil
 }
 
-// readMediaFrame reads the media frame data based on the header
-func (c *conn) readMediaFrame(header *tcp.FrameHeader) ([]byte, error) {
-	// Read the media frame data
-	frameData, err := tcp.ReadMediaFrame(c.nconn, header)
+// readMediaFrame reads the media frame data based on the header from the given connection
+func (c *conn) readMediaFrame(conn net.Conn, header *tcp.FrameHeader) ([]byte, error) {
+	frameData, err := tcp.ReadMediaFrame(conn, header)
 	if err != nil {
 		return nil, err
 	}
-
 	return frameData, nil
+}
+
+// runMediaDataLoop runs the media data loop using the provided connection
+func (c *conn) runMediaDataLoop(conn net.Conn) error {
+	for {
+		conn.SetReadDeadline(time.Now().Add(time.Duration(c.readTimeout)))
+		header, err := c.readFrameHeader(conn)
+		if err != nil {
+			c.parent.Log(logger.Error, "error reading frame header: %v", err)
+			return err
+		}
+		frameData, err := c.readMediaFrame(conn, header)
+		if err != nil {
+			c.parent.Log(logger.Error, "error reading media frame: %v", err)
+			return err
+		}
+		err = c.processFrame(header, frameData)
+		if err != nil {
+			c.parent.Log(logger.Warn, "error processing frame: %v", err)
+		}
+		c.mutex.Lock()
+		c.bytesReceived += uint64(tcp.FrameHeaderSize + header.MediaFrmLen)
+		c.mutex.Unlock()
+	}
 }
 
 // processFrame processes a media frame using the TCP protocol parser
@@ -278,7 +443,8 @@ func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) erro
 func (c *conn) startPublishing(streamIdentifier uint16) error {
 	// Generate a default path name based on the connection ID if not set
 	if c.pathName == "" {
-		c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
+		// c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
+		c.pathName = "tcp_" + uuid.NewString()
 	}
 
 	c.parent.Log(logger.Info, "starting publishing to path '%s'", c.pathName)
