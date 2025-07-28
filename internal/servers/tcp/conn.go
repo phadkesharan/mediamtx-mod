@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -443,8 +444,8 @@ func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) erro
 func (c *conn) startPublishing(streamIdentifier uint16) error {
 	// Generate a default path name based on the connection ID if not set
 	if c.pathName == "" {
-		// c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
-		c.pathName = "tcp_" + uuid.NewString()
+		c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
+		// c.pathName = "tcp_" + uuid.NewString()
 	}
 
 	c.parent.Log(logger.Info, "starting publishing to path '%s'", c.pathName)
