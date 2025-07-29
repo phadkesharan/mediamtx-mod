@@ -6,10 +6,19 @@ import (
 	"os"
 )
 
+type NALUnitH264 struct {
+	Type    uint8
+	Data    []byte
+	IsIDR   bool
+	IsSPS   bool
+	IsPPS   bool
+	IsSlice bool
+}
+
 // H.264 NAL parsing
-func ParseNALUnitsH264(file *os.File) ([]NALUnit, error) {
+func ParseNALUnitsH264(file *os.File) ([]NALUnitH264, error) {
 	// ...copy from test_streamer.go...
-	var nalUnits []NALUnit
+	var nalUnits []NALUnitH264
 	var buffer bytes.Buffer
 	chunk := make([]byte, 4096)
 	for {
@@ -51,8 +60,8 @@ func ParseNALUnitsH264(file *os.File) ([]NALUnit, error) {
 	return nalUnits, nil
 }
 
-func parseNALUnitH264(data []byte) NALUnit {
-	nal := NALUnit{Data: data}
+func parseNALUnitH264(data []byte) NALUnitH264 {
+	nal := NALUnitH264{Data: data}
 	headerPos := 4
 	if len(data) >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x01 {
 		headerPos = 4
@@ -77,21 +86,21 @@ func parseNALUnitH264(data []byte) NALUnit {
 	return nal
 }
 
-func GroupNALUnitsIntoFramesH264(nalUnits []NALUnit) [][]NALUnit {
-	var frames [][]NALUnit
-	var currentFrame []NALUnit
+func GroupNALUnitsIntoFramesH264(nalUnits []NALUnitH264) [][]NALUnitH264 {
+	var frames [][]NALUnitH264
+	var currentFrame []NALUnitH264
 	for _, nal := range nalUnits {
 		if nal.IsSPS || nal.IsPPS {
 			if len(currentFrame) > 0 {
 				frames = append(frames, currentFrame)
-				currentFrame = []NALUnit{}
+				currentFrame = []NALUnitH264{}
 			}
 			currentFrame = append(currentFrame, nal)
 		} else if nal.IsSlice || nal.IsIDR {
 			currentFrame = append(currentFrame, nal)
 			if len(currentFrame) > 0 {
 				frames = append(frames, currentFrame)
-				currentFrame = []NALUnit{}
+				currentFrame = []NALUnitH264{}
 			}
 		} else {
 			currentFrame = append(currentFrame, nal)
@@ -103,7 +112,7 @@ func GroupNALUnitsIntoFramesH264(nalUnits []NALUnit) [][]NALUnit {
 	return frames
 }
 
-func DetermineFrameTypeH264(frame []NALUnit) uint8 {
+func DetermineFrameTypeH264(frame []NALUnitH264) uint8 {
 	for _, nal := range frame {
 		if nal.IsIDR {
 			return 1

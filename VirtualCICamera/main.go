@@ -45,22 +45,13 @@ type MediaHeader struct {
 	FrameHeaderSize    uint8    // 1 byte - Size of the frame header (40 bytes)
 }
 
-type NALUnit struct {
-	Type    uint8
-	Data    []byte
-	IsIDR   bool
-	IsSPS   bool
-	IsPPS   bool
-	IsSlice bool
-}
-
 func main() {
-	inputFile := flag.String("input", "videos/demo.h264", "Input H.264/H.265 file path")
+	inputFile := flag.String("input", "videos/output.h265", "Input H.264/H.265 file path")
 	cameraNumber := flag.Int("cameraNumber", 1, "Camera Number")
 	serverAddr := flag.String("server", "127.0.0.1:9876", "TCP server address")
 	fps := flag.Int("fps", 25, "Frames per second")
-	codec := flag.String("codec", "h264", "Codec type: h264 or h265")
-	loop := flag.Bool("loop", false, "Loop the video file")
+	codec := flag.String("codec", "h265", "Codec type: h264 or h265")
+	loop := flag.Bool("loop", true, "Loop the video file")
 	verbose := flag.Bool("verbose", false, "Verbose output")
 	mac := flag.String("mac", "00:1b:09:0d:80:4c", "Camera MAC address")
 	model := flag.String("model", "MIBR50FL40CWP", "Camera model")
@@ -142,18 +133,7 @@ func main() {
 // Poll until status=1, then open new conn for ACK_DID and streaming
 
 func ackDidAndGetStreamConn(conn net.Conn, serverAddr, did string, pollInterval *int) net.Conn {
-	// resp := make([]byte, 256)
 	for {
-		// pollReq := buildPollRequest(did)
-		// conn.Write(pollReq)
-		// n, err := conn.Read(resp)
-		// if err != nil {
-		// 	log.Fatal("Error reading poll response:", err)
-		// }
-		// status := parsePollResponse(resp[:n])
-		// log.Printf("Poll response: %q, status=%d", resp[:n], status)
-		// if status == 1 {
-		// Open new conn for ACK_DID and streaming
 		streamConn, err := net.Dial("tcp", serverAddr)
 		if err != nil {
 			log.Fatal("ACK_DID TCP connect error:", err)
@@ -163,9 +143,6 @@ func ackDidAndGetStreamConn(conn net.Conn, serverAddr, did string, pollInterval 
 		log.Println("Sent ACK_DID from new conn, ready for streaming")
 		conn.Close()
 		return streamConn
-		// }
-		// Sleep for poll interval
-		// time.Sleep(time.Duration(*pollInterval) * time.Second)
 	}
 }
 
@@ -331,11 +308,12 @@ func streamVideo(inputFile string, fps, cameraNumber int, codec string, loop, ve
 		if frameNum > 0 && loop {
 			file.Seek(0, 0)
 		}
-		var nalUnits []NALUnit
+		var nalUnitsH264 []NALUnitH264
+		var nalUnitsH265 []NALUnitH265
 		if codec == "h264" {
-			nalUnits, err = ParseNALUnitsH264(file)
+			nalUnitsH264, err = ParseNALUnitsH264(file)
 		} else {
-			nalUnits, err = ParseNALUnitsH265(file)
+			nalUnitsH265, err = ParseNALUnitsH265(file)
 		}
 		if err != nil {
 			if err == io.EOF {
@@ -349,73 +327,138 @@ func streamVideo(inputFile string, fps, cameraNumber int, codec string, loop, ve
 			}
 			log.Fatal("Error parsing NAL units:", err)
 		}
-		if len(nalUnits) == 0 {
+		if codec == "H264" && len(nalUnitsH264) == 0 {
 			if loop {
 				continue
 			} else {
 				break
 			}
 		}
-		var frames [][]NALUnit
-		if codec == "h264" {
-			frames = GroupNALUnitsIntoFramesH264(nalUnits)
-		} else {
-			frames = GroupNALUnitsIntoFramesH265(nalUnits)
-		}
-		log.Printf("Parsed %d NAL units into %d frames", len(nalUnits), len(frames))
-		startTime := time.Now()
-		for i, frame := range frames {
-			currentFrameNum := frameNum + i
-			var frameType uint8
-			if codec == "h264" {
-				frameType = DetermineFrameTypeH264(frame)
+		if codec == "H265" && len(nalUnitsH265) == 0 {
+			if loop {
+				continue
 			} else {
-				frameType = DetermineFrameTypeH265(frame)
+				break
 			}
-			var frameData bytes.Buffer
-			for _, nal := range frame {
-				frameData.Write(nal.Data)
-			}
-			frameTime := startTime.Add(time.Duration(currentFrameNum) * frameDuration)
-			header := MediaHeader{
-				MagicCode:          0x000001ff,
-				HeaderVersion:      1,
-				ProductType:        2,
-				MediaFrmLen:        uint32(frameData.Len()) + 40,
-				TimeStampSec:       uint32(frameTime.Unix()),
-				TimeStampMsec:      uint16(frameTime.Nanosecond() / 1e6),
-				Blank:              0xff, // Placeholder for blank field
-				StreamType:         1,
-				CodecType:          map[string]uint8{"h264": 2, "h265": 5}[codec],
-				FPS:                uint8(fps),
-				FrmType:            frameType,
-				VidResolution:      5,
-				VidFormat:          1,
-				ScanType:           0,
-				PlayBackStatus:     0,
-				VidLoss:            0,
-				AudSampleFrq:       48000,
-				PlaybackSynNum:     0,
-				ReserveByte:        [4]uint8{},
-				PreReserveMediaLen: 0,
-				CameraSeqNo:        uint16(cameraNumber),
-				FrameHeaderSize:    40,
-			}
-
-			var packet bytes.Buffer
-			binary.Write(&packet, binary.LittleEndian, header)
-			packet.Write(frameData.Bytes())
-			_, err := conn.Write(packet.Bytes())
-			if err != nil {
-				log.Fatal("Error sending frame:", err)
-			}
-			if verbose || frameType == 1 {
-				frameTypeStr := map[uint8]string{1: "I-frame", 2: "P-frame", 3: "B-frame"}[frameType]
-				log.Printf("Sent frame %d: %s, %d bytes, %d NAL units", currentFrameNum, frameTypeStr, frameData.Len(), len(frame))
-			}
-			time.Sleep(frameDuration)
 		}
-		frameNum += len(frames)
+
+		var framesH264 [][]NALUnitH264
+		var framesH265 [][]NALUnitH265
+
+		if codec == "h264" {
+			framesH264 = GroupNALUnitsIntoFramesH264(nalUnitsH264)
+			log.Printf("Parsed %d NAL units into %d frames", len(nalUnitsH264), len(framesH264))
+		} else {
+			framesH265 = GroupNALUnitsIntoFramesH265(nalUnitsH265)
+			log.Printf("Parsed %d NAL units into %d frames", len(nalUnitsH265), len(framesH265))
+		}
+		startTime := time.Now()
+
+		if codec == "h264" {
+			for i, frame := range framesH264 {
+				currentFrameNum := frameNum + i
+				var frameType uint8
+				frameType = DetermineFrameTypeH264(frame)
+				var frameData bytes.Buffer
+				for _, nal := range frame {
+					frameData.Write(nal.Data)
+				}
+				frameTime := startTime.Add(time.Duration(currentFrameNum) * frameDuration)
+				header := MediaHeader{
+					MagicCode:          0x000001ff,
+					HeaderVersion:      1,
+					ProductType:        2,
+					MediaFrmLen:        uint32(frameData.Len()) + 40,
+					TimeStampSec:       uint32(frameTime.Unix()),
+					TimeStampMsec:      uint16(frameTime.Nanosecond() / 1e6),
+					Blank:              0xff, // Placeholder for blank field
+					StreamType:         1,
+					CodecType:          map[string]uint8{"h264": 2, "h265": 5}[codec],
+					FPS:                uint8(fps),
+					FrmType:            frameType,
+					VidResolution:      5,
+					VidFormat:          1,
+					ScanType:           0,
+					PlayBackStatus:     0,
+					VidLoss:            0,
+					AudSampleFrq:       48000,
+					PlaybackSynNum:     0,
+					ReserveByte:        [4]uint8{},
+					PreReserveMediaLen: 0,
+					CameraSeqNo:        uint16(cameraNumber),
+					FrameHeaderSize:    40,
+				}
+
+				var packet bytes.Buffer
+				binary.Write(&packet, binary.LittleEndian, header)
+				packet.Write(frameData.Bytes())
+				_, err := conn.Write(packet.Bytes())
+				if err != nil {
+					log.Fatal("Error sending frame:", err)
+				}
+				if verbose || frameType == 1 {
+					frameTypeStr := map[uint8]string{1: "I-frame", 2: "P-frame", 3: "B-frame"}[frameType]
+					log.Printf("Sent frame %d: %s, %d bytes, %d NAL units", currentFrameNum, frameTypeStr, frameData.Len(), len(frame))
+				}
+				time.Sleep(frameDuration)
+			}
+		}
+
+		if codec == "h265" {
+			for i, frame := range framesH265 {
+				currentFrameNum := frameNum + i
+				var frameType uint8
+				frameType = DetermineFrameTypeH265(frame)
+				var frameData bytes.Buffer
+				for _, nal := range frame {
+					frameData.Write(nal.Data)
+				}
+				frameTime := startTime.Add(time.Duration(currentFrameNum) * frameDuration)
+				header := MediaHeader{
+					MagicCode:          0x000001ff,
+					HeaderVersion:      1,
+					ProductType:        2,
+					MediaFrmLen:        uint32(frameData.Len()) + 40,
+					TimeStampSec:       uint32(frameTime.Unix()),
+					TimeStampMsec:      uint16(frameTime.Nanosecond() / 1e6),
+					Blank:              0xff, // Placeholder for blank field
+					StreamType:         1,
+					CodecType:          map[string]uint8{"h264": 2, "h265": 5}[codec],
+					FPS:                uint8(fps),
+					FrmType:            frameType,
+					VidResolution:      5,
+					VidFormat:          1,
+					ScanType:           0,
+					PlayBackStatus:     0,
+					VidLoss:            0,
+					AudSampleFrq:       48000,
+					PlaybackSynNum:     0,
+					ReserveByte:        [4]uint8{},
+					PreReserveMediaLen: 0,
+					CameraSeqNo:        uint16(cameraNumber),
+					FrameHeaderSize:    40,
+				}
+
+				var packet bytes.Buffer
+				binary.Write(&packet, binary.LittleEndian, header)
+				packet.Write(frameData.Bytes())
+				_, err := conn.Write(packet.Bytes())
+				if err != nil {
+					log.Fatal("Error sending frame:", err)
+				}
+				if verbose || frameType == 1 {
+					frameTypeStr := map[uint8]string{1: "I-frame", 2: "P-frame", 3: "B-frame"}[frameType]
+					log.Printf("Sent frame %d: %s, %d bytes, %d NAL units", currentFrameNum, frameTypeStr, frameData.Len(), len(frame))
+				}
+				time.Sleep(frameDuration)
+			}
+		}
+
+		if codec == "h264" {
+			frameNum += len(framesH264)
+		} else if codec == "h265" {
+			frameNum += len(framesH265)
+		}
 		if !loop {
 			break
 		}
