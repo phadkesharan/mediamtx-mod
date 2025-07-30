@@ -46,11 +46,11 @@ type MediaHeader struct {
 }
 
 func main() {
-	inputFile := flag.String("input", "videos/output.h265", "Input H.264/H.265 file path")
+	inputFile := flag.String("input", "videos/demo.h264", "Input H.264/H.265 file path")
 	cameraNumber := flag.Int("cameraNumber", 1, "Camera Number")
 	serverAddr := flag.String("server", "127.0.0.1:9876", "TCP server address")
 	fps := flag.Int("fps", 25, "Frames per second")
-	codec := flag.String("codec", "h265", "Codec type: h264 or h265")
+	codec := flag.String("codec", "h264", "Codec type: h264 or h265")
 	loop := flag.Bool("loop", true, "Loop the video file")
 	verbose := flag.Bool("verbose", false, "Verbose output")
 	mac := flag.String("mac", "00:1b:09:0d:80:4c", "Camera MAC address")
