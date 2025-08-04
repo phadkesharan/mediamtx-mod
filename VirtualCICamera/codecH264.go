@@ -112,13 +112,17 @@ func GroupNALUnitsIntoFramesH264(nalUnits []NALUnitH264) [][]NALUnitH264 {
 	return frames
 }
 
+// Had to Change FrameType return values to match the original code
+// 0: IDR, 1: Slice
 func DetermineFrameTypeH264(frame []NALUnitH264) uint8 {
 	for _, nal := range frame {
 		if nal.IsIDR {
-			return 1
+			// return 1
+			return 0
 		}
 		if nal.IsSlice {
-			return 2
+			// return 2
+			return 1
 		}
 	}
 	return 2

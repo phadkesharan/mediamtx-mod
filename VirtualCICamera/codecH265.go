@@ -118,16 +118,18 @@ type NALUnitH265 struct {
 // 	return frames
 // }
 
+// Change frame type return values to match the original code
+// 0: IDR, 1: Slice
 func DetermineFrameTypeH265(frame []NALUnitH265) uint8 {
 	for _, nal := range frame {
 		if nal.IsIDR {
-			return 1
+			return 0 // IDR frame
 		}
 		if nal.IsSlice {
-			return 2
+			return 1 // Slice frame
 		}
 	}
-	return 2
+	return 2 // Other frame
 }
 
 func ParseNALUnitsH265(file *os.File) ([]NALUnitH265, error) {
