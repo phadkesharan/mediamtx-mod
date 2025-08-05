@@ -10,16 +10,10 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
-)
 
-// CI Protocol constants
-const (
-	SOM = byte(1)
-	EOM = byte(4)
-	FSP = byte(30)
+	"github.com/phadkeSharanMatrixComsec/mx-mediamtx/VirtualCICamera/commands"
 )
 
 type MediaHeader struct {
@@ -59,17 +53,20 @@ func randomMAC() string {
 }
 
 func getSequentialMAC(n int) string {
-	return fmt.Sprintf("99:99:99:99:99:%d", n)
+	return fmt.Sprintf("19:99:99:99:99:%02x", n)
 }
 
 func main() {
-	inputFile := flag.String("input", "videos/demo.h264", "Input H.264/H.265 file path")
+	// inputFile := flag.String("input", "videos/demo.h264", "Input H.264/H.265 file path")
+	inputFile := flag.String("input", "videos/output_hevc.h265", "Input H.264/H.265 file path")
+	// inputFile := flag.String("input", "/home/sharanphadke/Downloads/Codecs/h265/output_noB.hevc", "Input H.264/H.265 file path")
+
 	cameraNumber := flag.Int("cameraNumber", 1, "Camera Number")
 	// serverAddr := flag.String("server", "192.168.27.203:8151", "TCP server address")
 	serverAddr := flag.String("server", "192.168.27.203:9151", "TCP server address")
 	// serverAddr := flag.String("server", "127.0.0.1:9876", "TCP server address")
 	fps := flag.Int("fps", 25, "Frames per second")
-	codec := flag.String("codec", "h264", "Codec type: h264 or h265")
+	codec := flag.String("codec", "h265", "Codec type: h264 or h265")
 	loop := flag.Bool("loop", true, "Loop the video file")
 	verbose := flag.Bool("verbose", false, "Verbose output")
 	// mac := flag.String("mac", randomMAC(), "Camera MAC address")
@@ -78,8 +75,9 @@ func main() {
 	productName := flag.String("product", "Matrix IP Camera", "Product name")
 	flag.Parse()
 
-	mac := getSequentialMAC(*cameraNumber)
-
+	// mac := getSequentialMAC(*cameraNumber)
+	mac := randomMAC() // Use a fixed MAC for simplicity, can be randomized or sequential
+	mac = "99:99:02:16:0a:f8"
 	if *inputFile == "" {
 		log.Fatal("Please specify input file with -input flag")
 	}
@@ -104,7 +102,7 @@ func main() {
 			log.Fatal("TCP connect error:", err)
 		}
 		// defer conn.Close()
-		loginReq := buildLoginRequest(mac, *productName, *model)
+		loginReq := commands.BuildLoginRequest(mac, *productName, *model)
 		conn.Write(loginReq)
 		log.Printf("loginReq: %q", loginReq)
 		log.Println("Sent REG_LOG")
@@ -116,7 +114,7 @@ func main() {
 			log.Fatal("Error reading login response:", err)
 		}
 		log.Printf("Login response: %q", resp[:n])
-		loginStatus, did, _, pollInterval = parseLoginResponse(resp[:n])
+		loginStatus, did, _, pollInterval = commands.ParseLoginResponse(resp[:n])
 		if loginStatus == 0 {
 			break
 		}
@@ -199,82 +197,10 @@ func ackDidAndGetStreamConn(serverAddr, did string, pollInterval *int) net.Conn 
 	if err != nil {
 		log.Fatal("ACK_DID TCP connect error:", err)
 	}
-	ackDid := buildAckDid(did)
+	ackDid := commands.BuildAckDid(did)
 	streamConn.Write(ackDid)
 	log.Println("Sent ACK_DID from new conn, ready for streaming")
 	return streamConn
-}
-
-func buildLoginRequest(mac, product, model string) []byte {
-	var buf bytes.Buffer
-	buf.WriteByte(SOM)
-	buf.WriteString("REG_LOG")
-	buf.WriteByte(FSP)
-	fields := []string{
-		"001", "02", "13", "1", "1", "1", "1", "1", // login fields
-		mac,
-		product,
-		model,
-		"4", "1", "1", "1", "1", "1", "1", "1", // flags
-		strings.Repeat("0", 34), // reserved
-	}
-	for _, f := range fields {
-		buf.WriteString(f)
-		// buf.WriteByte(FSP)
-	}
-	buf.WriteByte(FSP)
-	buf.WriteByte(EOM)
-	return buf.Bytes()
-}
-
-func parseLoginResponse(resp []byte) (int, string, int, int) {
-	// Example: SOM ACK_LOG FSP LOGIN_STATUS FSP DID FSP ... EOM
-	parts := bytes.Split(resp, []byte{FSP})
-	if len(parts) < 5 {
-		return -1, "", -1, -1
-	}
-	status := string(parts[1])
-	did := string(parts[2])
-	var statusInt int
-	fmt.Sscanf(status, "%d", &statusInt)
-	var pollDuration, pollInterval int
-	fmt.Sscanf(string(parts[3]), "%d", &pollDuration)
-	fmt.Sscanf(string(parts[4]), "%d", &pollInterval)
-	return statusInt, did, pollDuration, pollInterval
-}
-
-func buildPollRequest(did string) []byte {
-	var buf bytes.Buffer
-	buf.WriteByte(SOM)
-	buf.WriteString("REQ_POLL")
-	buf.WriteByte(FSP)
-	buf.WriteString(did)
-	buf.WriteByte(FSP)
-	buf.WriteByte(EOM)
-	return buf.Bytes()
-}
-
-func parsePollResponse(resp []byte) int {
-	// Example: SOM ACK_POLL FSP STATUS FSP EOM
-	parts := bytes.Split(resp, []byte{FSP})
-	if len(parts) < 2 {
-		return -1
-	}
-	status := string(parts[1])
-	var statusInt int
-	fmt.Sscanf(status, "%d", &statusInt)
-	return statusInt
-}
-
-func buildAckDid(did string) []byte {
-	var buf bytes.Buffer
-	buf.WriteByte(SOM)
-	buf.WriteString("ACK_DID")
-	buf.WriteByte(FSP)
-	buf.WriteString(did)
-	buf.WriteByte(FSP)
-	buf.WriteByte(EOM)
-	return buf.Bytes()
 }
 
 // Wait for SRT_LV_STRM command, then start streaming
@@ -289,9 +215,9 @@ func waitForStreamAndServe(conn net.Conn, did, inputFile string, fps, cameraNumb
 		return
 		// continue
 	}
-	cmd := parseCommand(cmdBuf[:n])
+	cmd := commands.ParseCommand(cmdBuf[:n])
 	if cmd.Name == "SRT_LV_STRM" {
-		resp := buildCommandResponse("SRT_LV_STRM", "0", "OK")
+		resp := commands.BuildCommandResponse("SRT_LV_STRM", "0", "OK")
 		conn.Write(resp)
 		log.Println("Responded to SRT_LV_STRM")
 		if !streaming {
@@ -299,7 +225,7 @@ func waitForStreamAndServe(conn net.Conn, did, inputFile string, fps, cameraNumb
 			go streamVideo(inputFile, fps, cameraNumber, codec, loop, verbose, conn, stopLiveStreamCh)
 		}
 	} else if cmd.Name == "STP_LV_STRM" {
-		resp := buildCommandResponse("STP_LV_STRM", "0", "OK")
+		resp := commands.BuildCommandResponse("STP_LV_STRM", "0", "OK")
 		conn.Write(resp)
 		log.Println("Responded to STP_LV_STRM")
 		// Optionally stop streaming (not implemented)
@@ -318,7 +244,7 @@ func waitForStreamAndServe(conn net.Conn, did, inputFile string, fps, cameraNumb
 func longPoller(conn net.Conn, did string, pollInterval *int, startCommandChannel chan bool) {
 	// var isReadyToReceiveCommand bool = false
 	for {
-		pollReq := buildPollRequest(did)
+		pollReq := commands.BuildPollRequest(did)
 		conn.Write(pollReq)
 		resp := make([]byte, 256)
 		n, err := conn.Read(resp)
@@ -326,7 +252,7 @@ func longPoller(conn net.Conn, did string, pollInterval *int, startCommandChanne
 			log.Println("Long poll error:", err)
 			return
 		}
-		status := parsePollResponse(resp[:n])
+		status := commands.ParsePollResponse(resp[:n])
 
 		// if status == 1 && !isReadyToReceiveCommand {
 		if status > 0 {
@@ -340,38 +266,6 @@ func longPoller(conn net.Conn, did string, pollInterval *int, startCommandChanne
 		// Sleep for poll interval
 		time.Sleep(time.Duration(*pollInterval) * time.Second)
 	}
-}
-
-type Command struct {
-	Name string
-	Args []string
-}
-
-func parseCommand(data []byte) Command {
-	// Example: SOM SET_CMD FSP CMDNAME FSP CMD_VALUE1 FSP ... EOM
-	parts := bytes.Split(data, []byte{FSP})
-	if len(parts) < 2 {
-		return Command{"", nil}
-	}
-	name := string(parts[1])
-	var args []string
-	for i := 2; i < len(parts)-1; i++ {
-		args = append(args, string(parts[i]))
-	}
-	return Command{name, args}
-}
-
-func buildCommandResponse(cmdName, status, value string) []byte {
-	var buf bytes.Buffer
-	buf.WriteByte(SOM)
-	buf.WriteString("RPL_CMD")
-	buf.WriteByte(FSP)
-	buf.WriteString(status)
-	buf.WriteByte(FSP)
-	buf.WriteString(value)
-	// buf.WriteByte(FSP)
-	buf.WriteByte(EOM)
-	return buf.Bytes()
 }
 
 func streamVideo(inputFile string, fps, cameraNumber int, codec string, loop, verbose bool, conn net.Conn, stopLiveStreamCh chan bool) {
@@ -534,7 +428,9 @@ func streamVideo(inputFile string, fps, cameraNumber int, codec string, loop, ve
 				packet.Write(frameData.Bytes())
 				_, err := conn.Write(packet.Bytes())
 				if err != nil {
-					log.Fatal("Error sending frame:", err)
+					// log.Fatal("Error sending frame:", err)
+					log.Printf("Error sending frame: %v", err)
+					return
 				}
 				if verbose || frameType == 0 {
 					frameTypeStr := map[uint8]string{0: "I-frame", 1: "P-frame", 2: "B-frame"}[frameType]
