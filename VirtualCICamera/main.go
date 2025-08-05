@@ -29,6 +29,8 @@ func getSequentialMAC(n int) string {
 	return fmt.Sprintf("19:99:99:99:99:%02x", n)
 }
 
+var currentDateTime string
+
 func main() {
 	// inputFile := flag.String("input", "videos/demo.h264", "Input H.264/H.265 file path")
 	inputFile := flag.String("input", "videos/output_hevc.h265", "Input H.264/H.265 file path")
@@ -189,16 +191,16 @@ func waitForStreamAndServe(conn net.Conn, did, inputFile string, fps, cameraNumb
 		// continue
 	}
 	cmd := commands.ParseCommand(cmdBuf[:n])
-	if cmd.Name == "SRT_LV_STRM" {
-		resp := commands.BuildCommandResponse("SRT_LV_STRM", "0", "OK")
+	if cmd.Name == commands.SRT_LV_STRM {
+		resp := commands.BuildCommandResponse(commands.SRT_LV_STRM, "0", "OK")
 		conn.Write(resp)
 		log.Println("Responded to SRT_LV_STRM")
 		if !isStreaming {
 			// streaming = true
 			go streaming.StreamVideo(inputFile, fps, cameraNumber, codec, loop, verbose, conn, stopLiveStreamCh)
 		}
-	} else if cmd.Name == "STP_LV_STRM" {
-		resp := commands.BuildCommandResponse("STP_LV_STRM", "0", "OK")
+	} else if cmd.Name == commands.STP_LV_STRM {
+		resp := commands.BuildCommandResponse(commands.STP_LV_STRM, "0", "OK")
 		conn.Write(resp)
 		log.Println("Responded to STP_LV_STRM")
 		// Optionally stop streaming (not implemented)
@@ -207,6 +209,16 @@ func waitForStreamAndServe(conn net.Conn, did, inputFile string, fps, cameraNumb
 			log.Println("Stopping live stream")
 			isStreaming = false
 		}
+	} else if cmd.Name == commands.GET_DATE_TIME {
+		currentDateTime := time.Now().Format("02012006150405")
+		resp := commands.BuildCommandResponse(commands.GET_DATE_TIME, "0", currentDateTime)
+		conn.Write(resp)
+		log.Println("Responded to GET_DATE_TIME with current time:", currentDateTime)
+	} else if cmd.Name == commands.SET_DATE_TIME {
+		currentDateTime := cmd.Args[0]
+		resp := commands.BuildCommandResponse(commands.SET_DATE_TIME, "0", currentDateTime)
+		conn.Write(resp)
+		log.Println("Responded to SET_DATE_TIME with new time:", currentDateTime)
 	} else {
 		log.Printf("Unknown command: %s", cmd.Name)
 	}

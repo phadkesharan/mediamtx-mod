@@ -13,11 +13,30 @@ const (
 	FSP = byte(30)
 )
 
+const (
+	REG_LOG       = "REG_LOG"
+	ACK_LOG       = "ACK_LOG"
+	REQ_POLL      = "REQ_POLL"
+	ACK_POLL      = "ACK_POLL"
+	ACK_DID       = "ACK_DID"
+	SET_CMD       = "SET_CMD"
+	RPL_CMD       = "RPL_CMD"
+	SRT_LV_STRM   = "SRT_LV_STRM"
+	STP_LV_STRM   = "STP_LV_STRM"
+	GET_DATE_TIME = "GET_DATE_TIME"
+	SET_DATE_TIME = "SET_DATE_TIME"
+)
+
+type Command struct {
+	Name string
+	Args []string
+}
+
 // Login Request and Response
 func BuildLoginRequest(mac, product, model string) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte(SOM)
-	buf.WriteString("REG_LOG")
+	buf.WriteString(REG_LOG)
 	buf.WriteByte(FSP)
 	fields := []string{
 		"001", "02", "13", "1", "1", "1", "1", "1", // login fields
@@ -56,7 +75,7 @@ func ParseLoginResponse(resp []byte) (int, string, int, int) {
 func BuildPollRequest(did string) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte(SOM)
-	buf.WriteString("REQ_POLL")
+	buf.WriteString(REQ_POLL)
 	buf.WriteByte(FSP)
 	buf.WriteString(did)
 	buf.WriteByte(FSP)
@@ -80,17 +99,12 @@ func ParsePollResponse(resp []byte) int {
 func BuildAckDid(did string) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte(SOM)
-	buf.WriteString("ACK_DID")
+	buf.WriteString(ACK_DID)
 	buf.WriteByte(FSP)
 	buf.WriteString(did)
 	buf.WriteByte(FSP)
 	buf.WriteByte(EOM)
 	return buf.Bytes()
-}
-
-type Command struct {
-	Name string
-	Args []string
 }
 
 func ParseCommand(data []byte) Command {
@@ -110,7 +124,7 @@ func ParseCommand(data []byte) Command {
 func BuildCommandResponse(cmdName, status, value string) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte(SOM)
-	buf.WriteString("RPL_CMD")
+	buf.WriteString(RPL_CMD)
 	buf.WriteByte(FSP)
 	buf.WriteString(status)
 	buf.WriteByte(FSP)
