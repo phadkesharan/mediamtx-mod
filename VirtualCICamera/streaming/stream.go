@@ -226,3 +226,139 @@ func StreamVideo(inputFile string, fps, cameraNumber int, codec string, loop, ve
 	}
 	log.Printf("Streaming completed. Total frames sent: %d", frameNum)
 }
+
+// StreamVideoFromFrames streams video using pre-parsed frames (H264 or H265).
+func StreamVideoFromFrames(
+	fps, cameraNumber int,
+	codec string,
+	loop, verbose bool,
+	conn net.Conn,
+	stopLiveStreamCh chan bool,
+	framesH264 [][]NALUnitH264,
+	framesH265 [][]NALUnitH265,
+) {
+	frameDuration := time.Duration(1000/fps) * time.Millisecond
+	frameNum := 0
+
+	for {
+		var totalFrames int
+		if codec == "h264" {
+			totalFrames = len(framesH264)
+		} else {
+			totalFrames = len(framesH265)
+		}
+		startTime := time.Now()
+
+		for i := 0; i < totalFrames; i++ {
+			currentFrameNum := frameNum + i
+			var frameType uint8
+			var frameData bytes.Buffer
+			var nalsCount int
+
+			if codec == "h264" {
+				frame := framesH264[i]
+				frameType = DetermineFrameTypeH264(frame)
+				for _, nal := range frame {
+					frameData.Write(nal.Data)
+				}
+				nalsCount = len(frame)
+			} else {
+				frame := framesH265[i]
+				frameType = DetermineFrameTypeH265(frame)
+				for _, nal := range frame {
+					frameData.Write(nal.Data)
+				}
+				nalsCount = len(frame)
+			}
+
+			frameTime := startTime.Add(time.Duration(currentFrameNum) * frameDuration)
+			header := MediaHeader{
+				MagicCode:          0x000001ff,
+				HeaderVersion:      1,
+				ProductType:        2,
+				MediaFrmLen:        uint32(frameData.Len()) + 40,
+				TimeStampSec:       uint32(frameTime.Unix()),
+				TimeStampMsec:      uint16(frameTime.Nanosecond() / 1e6),
+				Blank:              0xff,
+				StreamType:         0,
+				CodecType:          map[string]uint8{"h264": 2, "h265": 5}[codec],
+				FPS:                uint8(fps),
+				FrmType:            frameType,
+				VidResolution:      5,
+				VidFormat:          1,
+				ScanType:           0,
+				PlayBackStatus:     0,
+				VidLoss:            0,
+				AudSampleFrq:       48000,
+				PlaybackSynNum:     0,
+				ReserveByte:        [4]uint8{},
+				PreReserveMediaLen: 0,
+				CameraSeqNo:        uint16(cameraNumber),
+				FrameHeaderSize:    40,
+			}
+
+			var packet bytes.Buffer
+			binary.Write(&packet, binary.LittleEndian, header)
+			packet.Write(frameData.Bytes())
+			_, err := conn.Write(packet.Bytes())
+			if err != nil {
+				log.Printf("Error sending frame: %v", err)
+				return
+			}
+			if verbose || frameType == 0 {
+				frameTypeStr := map[uint8]string{0: "I-frame", 1: "P-frame", 2: "B-frame"}[frameType]
+				log.Printf("Sent frame %d: %s, %d bytes, %d NAL units", currentFrameNum, frameTypeStr, frameData.Len(), nalsCount)
+			}
+
+			select {
+			case <-stopLiveStreamCh:
+				log.Println("Received stop signal, stopping stream")
+				return
+			default:
+			}
+
+			time.Sleep(frameDuration)
+		}
+
+		frameNum += totalFrames
+		if !loop {
+			break
+		}
+	}
+	log.Printf("Streaming completed. Total frames sent: %d", frameNum)
+}
+
+func ReadFileandParseNALUnits(inputFile *string, codec *string) ([][]NALUnitH264, [][]NALUnitH265, error) {
+	// Parse NAL units and group into frames at startup
+	var framesH264 [][]NALUnitH264
+	var framesH265 [][]NALUnitH265
+	var err error
+
+	file, err := os.Open(*inputFile)
+	if err != nil {
+		log.Fatalf("Failed to open input file: %v", err)
+		return nil, nil, err
+	}
+	defer file.Close()
+
+	if *codec == "h264" {
+		nalUnitsH264, err := ParseNALUnitsH264(file)
+		if err != nil && err != io.EOF {
+			log.Fatalf("Failed to parse H264 NAL units: %v", err)
+			return nil, nil, err
+		}
+		framesH264 = GroupNALUnitsIntoFramesH264(nalUnitsH264)
+		log.Printf("Parsed %d H264 NAL units into %d frames", len(nalUnitsH264), len(framesH264))
+	} else {
+		nalUnitsH265, err := ParseNALUnitsH265(file)
+		if err != nil && err != io.EOF {
+			log.Fatalf("Failed to parse H265 NAL units: %v", err)
+			return nil, nil, err
+		}
+		framesH265 = GroupNALUnitsIntoFramesH265(nalUnitsH265)
+		log.Printf("Parsed %d H265 NAL units into %d frames", len(nalUnitsH265), len(framesH265))
+	}
+
+	return framesH264, framesH265, nil
+
+}
