@@ -25,6 +25,7 @@ const (
 	STP_LV_STRM   = "STP_LV_STRM"
 	GET_DATE_TIME = "GET_DATE_TIME"
 	SET_DATE_TIME = "SET_DATE_TIME"
+	INC_LV_AUD    = "INC_LV_AUD"
 )
 
 type Command struct {
@@ -127,8 +128,12 @@ func BuildCommandResponse(cmdName, status, value string) []byte {
 	buf.WriteString(RPL_CMD)
 	buf.WriteByte(FSP)
 	buf.WriteString(status)
-	buf.WriteByte(FSP)
-	buf.WriteString(value)
+
+	if value != "" {
+		buf.WriteByte(FSP)
+		buf.WriteString(value)
+	}
+
 	// buf.WriteByte(FSP)
 	buf.WriteByte(EOM)
 	return buf.Bytes()
