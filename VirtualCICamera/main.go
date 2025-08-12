@@ -204,6 +204,10 @@ func waitForStreamAndServe(conn net.Conn, did, inputFile string, fps, cameraNumb
 		resp := commands.BuildCommandResponse(commands.INC_LV_AUD, "0", "")
 		conn.Write(resp)
 		log.Println("Responded to INC_LV_AUD")
+	} else if cmd.Name == commands.PLYBCK_SRCH_DAY {
+		resp := commands.BuildCommandResponse(commands.PLYBCK_SRCH_DAY, "0", commands.GetMockTimeLines(), commands.GetMockTimeLines(), commands.GetMockTimeLines())
+		conn.Write(resp)
+		log.Println("Responded to PLYBCK_SRCH_DAY")
 	} else {
 		log.Printf("Unknown command: %s", cmd.Name)
 	}

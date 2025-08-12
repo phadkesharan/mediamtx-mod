@@ -121,20 +121,19 @@ func ParseCommand(data []byte) Command {
 	}
 	return Command{name, args}
 }
-
-func BuildCommandResponse(cmdName, status, value string) []byte {
+func BuildCommandResponse(cmdName string, values ...string) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte(SOM)
 	buf.WriteString(RPL_CMD)
 	buf.WriteByte(FSP)
-	buf.WriteString(status)
+	buf.WriteString(cmdName)
 
-	if value != "" {
-		buf.WriteByte(FSP)
-		buf.WriteString(value)
+	if values[0] != "" {
+		for _, v := range values {
+			buf.WriteByte(FSP)
+			buf.WriteString(v)
+		}
 	}
-
-	// buf.WriteByte(FSP)
 	buf.WriteByte(EOM)
 	return buf.Bytes()
 }
