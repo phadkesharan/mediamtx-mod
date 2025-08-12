@@ -128,6 +128,19 @@ func ParsePortOpenAck(msg []byte) (*PortOpenAck, error) {
 	return &PortOpenAck{DID: fields[0]}, nil
 }
 
+func BuildIncludeAudioInLiveStreamCommand() []byte {
+	var buf bytes.Buffer
+	buf.WriteByte(SOM)
+	buf.WriteString("SET_CMD")
+	buf.WriteByte(FSP)
+	buf.WriteString("INC_LV_AUD")
+	buf.WriteByte(FSP)
+	buf.WriteString("0")
+	buf.WriteByte(FSP)
+	buf.WriteByte(EOM)
+	return buf.Bytes()
+}
+
 // BuildPortOpenAck builds a port open ack message
 func BuildPortOpenAck(ack *PortOpenAck) []byte {
 	var buf bytes.Buffer

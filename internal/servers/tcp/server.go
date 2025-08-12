@@ -94,6 +94,10 @@ type Server struct {
 	conns     map[*conn]struct{}
 	loader    *certloader.CertLoader
 
+	// DID tracking for audio/video connection management
+	didMutex   sync.RWMutex
+	activeDIDs map[string]bool // tracks which DIDs have active video connections
+
 	// in
 	chNewConn      chan net.Conn
 	chAcceptErr    chan error
@@ -131,6 +135,7 @@ func (s *Server) Initialize() error {
 
 	s.ln = ln
 	s.conns = make(map[*conn]struct{})
+	s.activeDIDs = make(map[string]bool)
 	s.chNewConn = make(chan net.Conn)
 	s.chAcceptErr = make(chan error)
 	s.chCloseConn = make(chan *conn)
@@ -300,6 +305,27 @@ func (s *Server) closeConn(c *conn) {
 	case s.chCloseConn <- c:
 	case <-s.ctx.Done():
 	}
+}
+
+// registerDID registers a DID as having an active video connection
+func (s *Server) registerDID(did string) {
+	s.didMutex.Lock()
+	defer s.didMutex.Unlock()
+	s.activeDIDs[did] = true
+}
+
+// unregisterDID removes a DID from active connections
+func (s *Server) unregisterDID(did string) {
+	s.didMutex.Lock()
+	defer s.didMutex.Unlock()
+	delete(s.activeDIDs, did)
+}
+
+// isDIDRegistered checks if a DID already has an active video connection
+func (s *Server) isDIDRegistered(did string) bool {
+	s.didMutex.RLock()
+	defer s.didMutex.RUnlock()
+	return s.activeDIDs[did]
 }
 
 // APIConnsList is called by api.

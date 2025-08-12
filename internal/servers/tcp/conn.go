@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -53,8 +52,10 @@ type conn struct {
 	query     string
 
 	// TCP protocol specific fields
-	mediaParser   *tcp.MediaParser
+	mediaParser   *tcp.MediaParser // common parser for both audio and video
 	bytesReceived uint64
+	currentDID    string // tracks the DID for this connection
+	isVideoConn   bool   // true if this is the video connection for the DID
 }
 
 func (c *conn) initialize() {
@@ -103,6 +104,11 @@ func (c *conn) run() {
 	err := c.runInner()
 
 	c.ctxCancel()
+
+	// Clean up DID tracking if this was a video connection
+	if c.currentDID != "" && c.isVideoConn {
+		c.parent.unregisterDID(c.currentDID)
+	}
 
 	c.parent.closeConn(c)
 
@@ -211,9 +217,38 @@ func (c *conn) runMediaLoop(buf []byte, firstMsgLen int) error {
 	}
 	c.parent.Log(logger.Info, "received PortOpenAck: %+v", portAck)
 
+	// Store the DID for this connection
+	c.currentDID = portAck.DID
+
+	// Determine if this is the first or second ACK_DID connection based on DID tracking
+	isAudioConnection := c.isAudioConnection(portAck.DID)
+
+	if isAudioConnection {
+		// This is the second ACK_DID for audio from the same DID
+		c.isVideoConn = false
+		return c.handleAudioConnection(buf)
+	} else {
+		// This is the first ACK_DID for video/main stream - register the DID
+		c.isVideoConn = true
+		c.parent.registerDID(portAck.DID)
+		return c.handleVideoConnection(buf)
+	}
+}
+
+// isAudioConnection determines if this is an audio connection based on DID tracking
+func (c *conn) isAudioConnection(did string) bool {
+	// Check if this DID already has an active video connection
+	// If it does, this is the second connection (audio connection) from the same DID
+	return c.parent.isDIDRegistered(did)
+}
+
+// handleVideoConnection handles the main video stream connection
+func (c *conn) handleVideoConnection(buf []byte) error {
+	c.parent.Log(logger.Info, "handling video connection")
+
 	// Send START_LIVE_STREAM command
 	startCmd := ci.BuildStartLiveStreamCommand("0")
-	_, err = c.nconn.Write(startCmd)
+	_, err := c.nconn.Write(startCmd)
 	if err != nil {
 		return fmt.Errorf("failed to send Start Live Stream command: %w", err)
 	}
@@ -232,7 +267,37 @@ func (c *conn) runMediaLoop(buf []byte, firstMsgLen int) error {
 	c.parent.Log(logger.Info, "received Start Live Stream response Status: %+v", startLiveStreamResponse.Status)
 
 	// Now handle media data frames
-	c.parent.Log(logger.Info, "starting media data processing")
+	c.parent.Log(logger.Info, "starting video media data processing")
+
+	return c.runMediaDataLoop(c.nconn)
+}
+
+// handleAudioConnection handles the audio stream connection
+func (c *conn) handleAudioConnection(buf []byte) error {
+	c.parent.Log(logger.Info, "handling audio connection")
+
+	// Send INCLUDE_AUDIO_IN_LIVE_STREAM command
+	audioCmd := ci.BuildIncludeAudioInLiveStreamCommand()
+	_, err := c.nconn.Write(audioCmd)
+	if err != nil {
+		return fmt.Errorf("failed to send Include Audio In Live Stream command: %w", err)
+	}
+	c.parent.Log(logger.Info, "sent Include Audio In Live Stream command")
+
+	// Read INCLUDE_AUDIO_IN_LIVE_STREAM response
+	n, err := c.nconn.Read(buf)
+	if err != nil {
+		return fmt.Errorf("error reading Include Audio In Live Stream response: %w", err)
+	}
+
+	audioResponse, err := ci.ParseStartLiveStreamResponse(buf[:n]) // Reuse the same parser as it has the same format
+	if err != nil {
+		return fmt.Errorf("failed to parse Include Audio In Live Stream response: %w", err)
+	}
+	c.parent.Log(logger.Info, "received Include Audio In Live Stream response Status: %+v", audioResponse.Status)
+
+	// Now handle audio media data frames
+	c.parent.Log(logger.Info, "starting audio media data processing")
 
 	return c.runMediaDataLoop(c.nconn)
 }
@@ -287,7 +352,8 @@ func (c *conn) processControlMessage(msg []byte) error {
 		// Send Status: "1" only for the first REQ_POLL, then send Status: "0" for subsequent polls
 		var status string
 		if c.state == connStateInitial {
-			status = "1"
+			// status = "1"
+			status = "2"
 			c.mutex.Lock()
 			c.state = connStatePublishing // Mark that we've sent status: "1"
 			c.mutex.Unlock()
@@ -371,6 +437,17 @@ func (c *conn) runMediaDataLoop(conn net.Conn) error {
 
 // processFrame processes a media frame using the TCP protocol parser
 func (c *conn) processFrame(header *tcp.FrameHeader, frameData []byte) error {
+	if header.IsVideoFrame() {
+		return c.processVideoFrame(header, frameData)
+	} else if header.IsAudioFrame() {
+		return c.processAudioFrame(header, frameData)
+	}
+
+	return fmt.Errorf("unsupported stream type: %d", header.StreamType)
+}
+
+// processVideoFrame processes a video frame
+func (c *conn) processVideoFrame(header *tcp.FrameHeader, frameData []byte) error {
 	// Initialize the media parser if it doesn't exist yet
 	if c.mediaParser == nil {
 		c.mediaParser = tcp.NewMediaParser(header.CodecType)
@@ -378,16 +455,13 @@ func (c *conn) processFrame(header *tcp.FrameHeader, frameData []byte) error {
 	}
 
 	// Parse the frame to extract NAL units
-	// nals, err := c.mediaParser.ParseFrame(frameData, header.FrmType)
-
 	nals, err := c.mediaParser.ProcessFrame(header, frameData)
-
 	if err != nil {
-		return fmt.Errorf("error parsing frame: %w", err)
+		return fmt.Errorf("error parsing video frame: %w", err)
 	}
 
 	// Log information about the parsed frame
-	c.parent.Log(logger.Debug, "parsed %s frame, type: %d, extracted %d NAL units",
+	c.parent.Log(logger.Debug, "parsed %s video frame, type: %d, extracted %d NAL units",
 		header.GetCodecName(), header.FrmType, len(nals))
 
 	// Check if we have a key frame (I-frame)
@@ -395,17 +469,46 @@ func (c *conn) processFrame(header *tcp.FrameHeader, frameData []byte) error {
 		c.parent.Log(logger.Debug, "received key frame with %d NAL units", len(nals))
 	}
 
-	// Process the NAL units (will be implemented in the next task)
-	err = c.processNALUnits(header, nals)
+	// Process the NAL units
+	err = c.processVideoNALUnits(header, nals)
 	if err != nil {
-		return fmt.Errorf("error processing NAL units: %w", err)
+		return fmt.Errorf("error processing video NAL units: %w", err)
 	}
 
 	return nil
 }
 
-// processNALUnits processes the extracted NAL units and converts them to MediaMTX streams
-func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) error {
+// processAudioFrame processes an audio frame
+func (c *conn) processAudioFrame(header *tcp.FrameHeader, frameData []byte) error {
+	// Initialize the media parser if it doesn't exist yet
+	if c.mediaParser == nil {
+		c.mediaParser = tcp.NewMediaParser(header.CodecType)
+		c.parent.Log(logger.Debug, "initialized media parser for codec: %s", header.GetCodecName())
+	}
+
+	c.mediaParser.InitializeAudioParams(header.CodecType)
+
+	// Parse the audio frame (G.711 data)
+	audioData, err := c.mediaParser.ParseAudioFrame(frameData, header)
+	if err != nil {
+		return fmt.Errorf("error parsing audio frame: %w", err)
+	}
+
+	// Log information about the parsed frame
+	c.parent.Log(logger.Debug, "parsed %s audio frame, %d bytes",
+		header.GetCodecName(), len(audioData))
+
+	// Process the audio data
+	err = c.processAudioData(header, audioData)
+	if err != nil {
+		return fmt.Errorf("error processing audio data: %w", err)
+	}
+
+	return nil
+}
+
+// processVideoNALUnits processes the extracted video NAL units and converts them to MediaMTX streams
+func (c *conn) processVideoNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) error {
 	// Count key NALs (SPS, PPS, IDR, etc.)
 	keyNALs := 0
 	for _, nal := range nals {
@@ -414,10 +517,10 @@ func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) erro
 		}
 	}
 
-	c.parent.Log(logger.Debug, "processing %d NAL units (%d key NALs)", len(nals), keyNALs)
+	c.parent.Log(logger.Debug, "processing %d video NAL units (%d key NALs)", len(nals), keyNALs)
 
-	// Check if we have complete parameters
-	if c.mediaParser.HasParameters() {
+	// Check if we have complete video parameters
+	if c.mediaParser.HasVideoParameters() {
 		params := c.mediaParser.GetVideoParameters()
 		c.parent.Log(logger.Debug, "video parameters: %dx%d, codec: %s",
 			params.Width, params.Height,
@@ -440,12 +543,34 @@ func (c *conn) processNALUnits(header *tcp.FrameHeader, nals []tcp.NalUnit) erro
 	return nil
 }
 
+// processAudioData processes the extracted audio data and converts it to MediaMTX streams
+func (c *conn) processAudioData(header *tcp.FrameHeader, audioData []byte) error {
+	c.parent.Log(logger.Debug, "processing %d bytes of audio data", len(audioData))
+
+	// Check if we have complete audio parameters
+	if c.mediaParser.HasAudioParameters() {
+		params := c.mediaParser.GetAudioParameters()
+		c.parent.Log(logger.Debug, "audio parameters: %d Hz, %d channels, codec: %s",
+			params.SampleRate, params.Channels, header.GetCodecName())
+
+		// If we're in the initial state and have parameters, start publishing
+		if c.state == connStateInitial {
+			err := c.startPublishing(header.CameraSeqNo)
+			if err != nil {
+				return fmt.Errorf("error starting publishing: %w", err)
+			}
+		}
+	}
+
+	return nil
+}
+
 // startPublishing starts publishing the stream to the path manager
 func (c *conn) startPublishing(streamIdentifier uint16) error {
 	// Generate a default path name based on the connection ID if not set
 	if c.pathName == "" {
-		c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
-		// c.pathName = "tcp_" + uuid.NewString()
+		// c.pathName = "tcp_" + strconv.Itoa(int(streamIdentifier))
+		c.pathName = "tcp_" + uuid.NewString()
 	}
 
 	c.parent.Log(logger.Info, "starting publishing to path '%s'", c.pathName)

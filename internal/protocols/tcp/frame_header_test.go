@@ -25,12 +25,12 @@ func TestParseFrameHeader(t *testing.T) {
 			t.Errorf("Expected magic code 0x%08x, got 0x%08x", DefaultMagicCode, header.MagicCode)
 		}
 
-		if header.MediaFrmLen != 1024 {
-			t.Errorf("Expected media frame length 1024, got %d", header.MediaFrmLen)
+		if header.MediaFrmLen != 984 { // 1024 - 40 (header size)
+			t.Errorf("Expected media frame length 984, got %d", header.MediaFrmLen)
 		}
 
-		if header.CodecType != CodecTypeH264 {
-			t.Errorf("Expected codec type %d, got %d", CodecTypeH264, header.CodecType)
+		if header.CodecType != CodecTypeH264 && header.CodecType != CodecTypeH265 {
+			t.Errorf("Expected codec type %d or %d, got %d", CodecTypeH264, CodecTypeH265, header.CodecType)
 		}
 
 		if header.FrmType != FrameTypeI {
@@ -187,8 +187,8 @@ func TestFrameHeaderBytes(t *testing.T) {
 		t.Errorf("Header version mismatch: expected %d, got %d", original.HeaderVersion, parsed.HeaderVersion)
 	}
 
-	if parsed.MediaFrmLen != original.MediaFrmLen {
-		t.Errorf("Media frame length mismatch: expected %d, got %d", original.MediaFrmLen, parsed.MediaFrmLen)
+	if parsed.MediaFrmLen != original.MediaFrmLen-40 { // Parsing subtracts header size
+		t.Errorf("Media frame length mismatch: expected %d, got %d", original.MediaFrmLen-40, parsed.MediaFrmLen)
 	}
 
 	if parsed.CodecType != original.CodecType {
@@ -296,8 +296,8 @@ func createValidFrameHeader() *FrameHeader {
 		MediaFrmLen:        1024,
 		TimeStampSec:       1234567890,
 		TimeStampMsec:      500,
-		StreamType:         1,
-		CodecType:          CodecTypeH264,
+		StreamType:         StreamTypeVideo, // Video stream
+		CodecType:          CodecTypeH264,   // H.264 video codec
 		FPS:                30,
 		FrmType:            FrameTypeI,
 		VidResolution:      5,

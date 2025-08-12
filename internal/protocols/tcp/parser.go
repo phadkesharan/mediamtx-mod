@@ -62,29 +62,67 @@ type VideoParameters struct {
 	HasComplete bool   // Whether we have complete parameter sets
 }
 
-// FrameHandler is a function that processes parsed frames
+// FrameHandler is a function that processes parsed video frames
 type FrameHandler func(header *FrameHeader, nals []NalUnit)
+
+// AudioFrameHandler is a function that processes parsed audio frames
+type AudioFrameHandler func(header *FrameHeader, audioData []byte)
+
+// AudioParameters contains extracted audio parameters
+type AudioParameters struct {
+	SampleRate  uint16 // Audio sample rate in Hz
+	Channels    uint8  // Number of audio channels
+	CodecType   uint8  // Audio codec type (G.711 A-law/μ-law)
+	HasComplete bool   // Whether we have complete audio parameters
+}
 
 // MediaParser handles parsing of media data from TCP frames
 type MediaParser struct {
-	codecType       uint8
-	params          *VideoParameters
-	nalBuffer       []byte
-	lastFrameType   uint8
-	hasSeenKeyFrame bool
-	frameHandler    FrameHandler
+	codecType         uint8
+	videoParams       *VideoParameters
+	audioParams       *AudioParameters
+	nalBuffer         []byte
+	lastFrameType     uint8
+	hasSeenKeyFrame   bool
+	frameHandler      FrameHandler
+	audioFrameHandler AudioFrameHandler
 }
 
 // NewMediaParser creates a new media parser for the specified codec type
 func NewMediaParser(codecType uint8) *MediaParser {
-	return &MediaParser{
-		codecType: codecType,
-		params:    &VideoParameters{},
-		nalBuffer: make([]byte, 0, 1024*1024), // 1MB initial capacity
+	parser := &MediaParser{
+		codecType:   codecType,
+		videoParams: &VideoParameters{},
+		audioParams: &AudioParameters{},
+		nalBuffer:   make([]byte, 0, 1024*1024), // 1MB initial capacity
 	}
+
+	// Initialize default audio parameters since audio and video are always together
+	if parser.audioParams.SampleRate == 0 {
+		parser.initializeDefaultAudioParams()
+	}
+
+	return parser
 }
 
-// ParseFrame parses a complete media frame and extracts NAL units
+// initializeDefaultAudioParams initializes default audio parameters since audio and video are always together
+func (p *MediaParser) initializeDefaultAudioParams() {
+	// Set default G.711 audio parameters
+	p.audioParams.SampleRate = 8000          // Standard G.711 sample rate
+	p.audioParams.Channels = 1               // G.711 is typically mono
+	p.audioParams.CodecType = CodecTypeG711A // Default to G.711 A-law, will be updated when actual frames arrive
+	p.audioParams.HasComplete = true         // Mark as complete since we have defaults
+}
+
+func (p *MediaParser) InitializeAudioParams(audioCodecType uint8) {
+	// Set default G.711 audio parameters
+	p.audioParams.SampleRate = 8000          // Standard G.711 sample rate
+	p.audioParams.Channels = 1               // G.711 is typically mono
+	p.audioParams.CodecType = audioCodecType // update when actual frames arrive
+	p.audioParams.HasComplete = true         // Mark as complete since we have defaults
+}
+
+// ParseFrame parses a complete media frame and extracts NAL units (for video) or raw audio data
 func (p *MediaParser) ParseFrame(data []byte, frameType uint8) ([]NalUnit, error) {
 	p.lastFrameType = frameType
 	isKeyFrame := frameType == FrameTypeI
@@ -109,6 +147,27 @@ func (p *MediaParser) ParseFrame(data []byte, frameType uint8) ([]NalUnit, error
 	}
 
 	return nals, nil
+}
+
+// ParseAudioFrame parses a complete audio frame (G.711 data)
+func (p *MediaParser) ParseAudioFrame(data []byte, header *FrameHeader) ([]byte, error) {
+	// For G.711, the audio data is raw PCM samples
+	// No special parsing needed, just return the data
+
+	// Update audio parameters with actual values from the frame header
+	// This will override the defaults with real values when available
+	if header.AudSampleFrq > 0 {
+		p.audioParams.SampleRate = header.AudSampleFrq
+	}
+	p.audioParams.CodecType = header.CodecType
+	p.audioParams.HasComplete = true
+
+	// Call the audio frame handler if set
+	if p.audioFrameHandler != nil {
+		p.audioFrameHandler(header, data)
+	}
+
+	return data, nil
 }
 
 // extractNalUnits finds all NAL units in the given data
@@ -203,35 +262,35 @@ func (p *MediaParser) processNalUnit(nal NalUnit) {
 	if p.codecType == CodecTypeH264 {
 		switch nal.Type {
 		case H264NalTypeSPS:
-			p.params.SPSData = make([]byte, len(nal.Data))
-			copy(p.params.SPSData, nal.Data)
+			p.videoParams.SPSData = make([]byte, len(nal.Data))
+			copy(p.videoParams.SPSData, nal.Data)
 			p.extractH264Parameters(nal.Data)
-			p.params.IsH265 = false
+			p.videoParams.IsH265 = false
 		case H264NalTypePPS:
-			p.params.PPSData = make([]byte, len(nal.Data))
-			copy(p.params.PPSData, nal.Data)
+			p.videoParams.PPSData = make([]byte, len(nal.Data))
+			copy(p.videoParams.PPSData, nal.Data)
 		}
 	} else if p.codecType == CodecTypeH265 {
 		switch nal.Type {
 		case H265NalTypeVPS:
-			p.params.VPSData = make([]byte, len(nal.Data))
-			copy(p.params.VPSData, nal.Data)
-			p.params.IsH265 = true
+			p.videoParams.VPSData = make([]byte, len(nal.Data))
+			copy(p.videoParams.VPSData, nal.Data)
+			p.videoParams.IsH265 = true
 		case H265NalTypeSPS:
-			p.params.SPSData = make([]byte, len(nal.Data))
-			copy(p.params.SPSData, nal.Data)
+			p.videoParams.SPSData = make([]byte, len(nal.Data))
+			copy(p.videoParams.SPSData, nal.Data)
 			p.extractH265Parameters(nal.Data)
 		case H265NalTypePPS:
-			p.params.PPSData = make([]byte, len(nal.Data))
-			copy(p.params.PPSData, nal.Data)
+			p.videoParams.PPSData = make([]byte, len(nal.Data))
+			copy(p.videoParams.PPSData, nal.Data)
 		}
 	}
 
 	// Check if we have complete parameters
 	if p.codecType == CodecTypeH264 {
-		p.params.HasComplete = len(p.params.SPSData) > 0 && len(p.params.PPSData) > 0
+		p.videoParams.HasComplete = len(p.videoParams.SPSData) > 0 && len(p.videoParams.PPSData) > 0
 	} else if p.codecType == CodecTypeH265 {
-		p.params.HasComplete = len(p.params.VPSData) > 0 && len(p.params.SPSData) > 0 && len(p.params.PPSData) > 0
+		p.videoParams.HasComplete = len(p.videoParams.VPSData) > 0 && len(p.videoParams.SPSData) > 0 && len(p.videoParams.PPSData) > 0
 	}
 }
 
@@ -242,8 +301,8 @@ func (p *MediaParser) extractH264Parameters(spsData []byte) {
 	}
 
 	// Extract profile_idc and level_idc
-	p.params.ProfileIDC = spsData[1]
-	p.params.LevelIDC = spsData[3]
+	p.videoParams.ProfileIDC = spsData[1]
+	p.videoParams.LevelIDC = spsData[3]
 
 	// SPS parsing is complex, we'll implement a simplified version
 	// that extracts width and height using Exp-Golomb coded values
@@ -259,8 +318,8 @@ func (p *MediaParser) extractH264Parameters(spsData []byte) {
 	}
 
 	// For High Profile (100, 110, 122, 244), we need to skip more fields
-	if p.params.ProfileIDC == 100 || p.params.ProfileIDC == 110 ||
-		p.params.ProfileIDC == 122 || p.params.ProfileIDC == 244 {
+	if p.videoParams.ProfileIDC == 100 || p.videoParams.ProfileIDC == 110 ||
+		p.videoParams.ProfileIDC == 122 || p.videoParams.ProfileIDC == 244 {
 		// Skip chroma_format_idc
 		chromaFormatIDC, err := readExpGolomb(reader)
 		if err != nil {
@@ -399,13 +458,13 @@ func (p *MediaParser) extractH264Parameters(spsData []byte) {
 	}
 
 	// Calculate width and height
-	p.params.Width = int((picWidthInMbsMinus1 + 1) * 16)
+	p.videoParams.Width = int((picWidthInMbsMinus1 + 1) * 16)
 
 	// Height calculation depends on frame_mbs_only_flag
 	if frameMbsOnlyFlag == 1 {
-		p.params.Height = int((picHeightInMapUnitsMinus1 + 1) * 16)
+		p.videoParams.Height = int((picHeightInMapUnitsMinus1 + 1) * 16)
 	} else {
-		p.params.Height = int((picHeightInMapUnitsMinus1 + 1) * 16 * 2)
+		p.videoParams.Height = int((picHeightInMapUnitsMinus1 + 1) * 16 * 2)
 
 		// Skip mb_adaptive_frame_field_flag
 		_, err = readBit(reader)
@@ -484,8 +543,8 @@ func (p *MediaParser) extractH265Parameters(spsData []byte) {
 	}
 
 	// Set width and height
-	p.params.Width = int(picWidthInLumaSamples)
-	p.params.Height = int(picHeightInLumaSamples)
+	p.videoParams.Width = int(picWidthInLumaSamples)
+	p.videoParams.Height = int(picHeightInLumaSamples)
 }
 
 // skipProfileTierLevel skips the profile_tier_level syntax structure in H.265 SPS
@@ -667,12 +726,27 @@ func readExpGolomb(reader io.Reader) (uint64, error) {
 
 // GetVideoParameters returns the extracted video parameters
 func (p *MediaParser) GetVideoParameters() *VideoParameters {
-	return p.params
+	return p.videoParams
 }
 
-// HasParameters returns true if the parser has extracted complete parameter sets
+// GetAudioParameters returns the extracted audio parameters
+func (p *MediaParser) GetAudioParameters() *AudioParameters {
+	return p.audioParams
+}
+
+// HasVideoParameters returns true if the parser has extracted complete video parameter sets
+func (p *MediaParser) HasVideoParameters() bool {
+	return p.videoParams.HasComplete
+}
+
+// HasAudioParameters returns true if the parser has extracted complete audio parameters
+func (p *MediaParser) HasAudioParameters() bool {
+	return p.audioParams.HasComplete
+}
+
+// HasParameters returns true if the parser has extracted complete parameter sets (backward compatibility)
 func (p *MediaParser) HasParameters() bool {
-	return p.params.HasComplete
+	return p.videoParams.HasComplete
 }
 
 // HasSeenKeyFrame returns true if the parser has processed at least one key frame
@@ -731,9 +805,14 @@ func ReadMediaFrame(r io.Reader, header *FrameHeader) ([]byte, error) {
 	return data, nil
 }
 
-// SetFrameHandler sets the frame handler function
+// SetFrameHandler sets the video frame handler function
 func (p *MediaParser) SetFrameHandler(handler FrameHandler) {
 	p.frameHandler = handler
+}
+
+// SetAudioFrameHandler sets the audio frame handler function
+func (p *MediaParser) SetAudioFrameHandler(handler AudioFrameHandler) {
+	p.audioFrameHandler = handler
 }
 
 // ProcessFrame processes a complete media frame and calls the frame handler if set

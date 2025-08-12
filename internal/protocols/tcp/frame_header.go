@@ -15,10 +15,22 @@ const (
 	DefaultMagicCode uint32 = 511
 )
 
-// Codec types
+// Stream types
+const (
+	StreamTypeVideo uint8 = 0x00 // Video stream
+	StreamTypeAudio uint8 = 0x01 // Audio stream
+)
+
+// Video codec types
 const (
 	CodecTypeH264 uint8 = 0x02
 	CodecTypeH265 uint8 = 0x05
+)
+
+// Audio codec types
+const (
+	CodecTypeG711A uint8 = 10 // G.711 A-law
+	CodecTypeG711U uint8 = 1  // G.711 μ-law
 )
 
 // Frame types
@@ -125,9 +137,17 @@ func (h *FrameHeader) Validate(requiredMagicCode uint32) error {
 		return fmt.Errorf("%w: %d", ErrInvalidMediaLength, h.MediaFrmLen)
 	}
 
-	// Check codec type
-	if h.CodecType != CodecTypeH264 && h.CodecType != CodecTypeH265 {
-		return fmt.Errorf("%w: %d", ErrUnsupportedCodec, h.CodecType)
+	// Check codec type based on stream type
+	if h.StreamType == StreamTypeVideo {
+		if h.CodecType != CodecTypeH264 && h.CodecType != CodecTypeH265 {
+			return fmt.Errorf("%w: video codec %d", ErrUnsupportedCodec, h.CodecType)
+		}
+	} else if h.StreamType == StreamTypeAudio {
+		if h.CodecType != CodecTypeG711A && h.CodecType != CodecTypeG711U {
+			return fmt.Errorf("%w: audio codec %d", ErrUnsupportedCodec, h.CodecType)
+		}
+	} else {
+		return fmt.Errorf("unsupported stream type: %d", h.StreamType)
 	}
 
 	return nil
@@ -174,14 +194,36 @@ func (h *FrameHeader) IsKeyFrame() bool {
 
 // GetCodecName returns the codec name as a string
 func (h *FrameHeader) GetCodecName() string {
-	switch h.CodecType {
-	case CodecTypeH264:
-		return "H264"
-	case CodecTypeH265:
-		return "H265"
-	default:
-		return "Unknown"
+
+	if h.StreamType == StreamTypeAudio {
+		switch h.CodecType {
+		case CodecTypeG711A:
+			return "G711A"
+		case CodecTypeG711U:
+			return "G711U"
+		default:
+			return "Unknown Audio Codec"
+		}
+	} else {
+		switch h.CodecType {
+		case CodecTypeH264:
+			return "H264"
+		case CodecTypeH265:
+			return "H265"
+		default:
+			return "Unknown Video Codec"
+		}
 	}
+}
+
+// IsVideoFrame returns true if this is a video frame
+func (h *FrameHeader) IsVideoFrame() bool {
+	return h.StreamType == StreamTypeVideo
+}
+
+// IsAudioFrame returns true if this is an audio frame
+func (h *FrameHeader) IsAudioFrame() bool {
+	return h.StreamType == StreamTypeAudio
 }
 
 // GetTimestampMS returns the timestamp in milliseconds
