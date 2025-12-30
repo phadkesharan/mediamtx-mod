@@ -420,6 +420,10 @@ srt: yes
 # Address of the SRT listener.
 srtAddress: :8890
 
+# Enable Custom TCP CI Protocol
+tcp: yes
+tcpAddress: :9876
+
 ###############################################
 # Default path settings
 
