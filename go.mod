@@ -8,7 +8,7 @@ require (
 	github.com/MicahParks/keyfunc/v3 v3.4.0
 	github.com/abema/go-mp4 v1.4.1
 	github.com/alecthomas/kong v1.12.0
-	github.com/asticode/go-astits v1.13.0
+	github.com/asticode/go-astits v1.14.0
 	github.com/bluenviron/gohlslib/v2 v2.2.1
 	github.com/bluenviron/gortsplib/v4 v4.15.0
 	github.com/bluenviron/mediacommon/v2 v2.3.0
